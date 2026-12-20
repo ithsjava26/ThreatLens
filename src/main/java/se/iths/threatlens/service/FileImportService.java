@@ -102,22 +102,44 @@ public class FileImportService {
     // Import all supported files from a directory
     public void importDirectory(Path directory) throws IOException {
 
+        if (!Files.exists(directory)) {
+            throw new IOException("Directory does not exist: " + directory);
+        }
+
         if (!Files.isDirectory(directory)) {
             throw new IOException("Invalid directory: " + directory);
         }
 
         try (Stream<Path> paths = Files.list(directory)) {
 
-            paths.filter(Files::isRegularFile)
-                    .filter(this::isSupportedFile)
-                    .forEach(path -> {
-                        try {
-                            importFile(path);
-                        } catch (IOException e) {
-                            System.out.println("Import failed: " + e.getMessage());
-                        }
-                    });
+            var files = paths
+                    .filter(Files::isRegularFile)
+                    .toList();
+
+            if (files.isEmpty()) {
+                System.out.println("No files found in: " + directory);
+                return;
+            }
+
+            for (Path path : files) {
+
+                if (!isSupportedFile(path)) {
+                    System.out.println(
+                            "Unsupported file format, skipping: "
+                                    + path.getFileName()
+                    );
+                    continue;
+                }
+
+                try {
+                    importFile(path);
+
+                } catch (IOException e) {
+                    System.out.println(
+                            "Import failed: " + e.getMessage()
+                    );
+                }
+            }
         }
     }
-
 }
