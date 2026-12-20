@@ -17,9 +17,9 @@ public class Main {
             System.out.println("MongoDB connection successful!");
             FileImportService fileImportService = new FileImportService();
 
-            Path path = Path.of("test-data/phishing.txt");
+            Path path = Path.of("test-data");
 
-            fileImportService.importFile(path);
+            fileImportService.importDirectory(path);
         } catch (Exception e) {
             System.out.println("Connection failed: " + e.getMessage());
 

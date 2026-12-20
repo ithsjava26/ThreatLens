@@ -9,6 +9,7 @@ import se.iths.threatlens.util.HashUtil;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import java.time.Instant;
+import java.util.stream.Stream;
 
 public class FileImportService {
     private final DocumentRepository repository = new DocumentRepository();
@@ -97,6 +98,26 @@ public class FileImportService {
         repository.update(updatedDocument);
 
         System.out.println("Document updated: " + fileName);
+    }
+    // Import all supported files from a directory
+    public void importDirectory(Path directory) throws IOException {
+
+        if (!Files.isDirectory(directory)) {
+            throw new IOException("Invalid directory: " + directory);
+        }
+
+        try (Stream<Path> paths = Files.list(directory)) {
+
+            paths.filter(Files::isRegularFile)
+                    .filter(this::isSupportedFile)
+                    .forEach(path -> {
+                        try {
+                            importFile(path);
+                        } catch (IOException e) {
+                            System.out.println("Import failed: " + e.getMessage());
+                        }
+                    });
+        }
     }
 
 }
