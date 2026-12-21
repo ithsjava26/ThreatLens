@@ -1,18 +1,23 @@
 package se.iths.threatlens.service;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.io.IOException;
-import java.util.Locale;
-import se.iths.threatlens.repository.DocumentRepository;
-import se.iths.threatlens.model.TextDocument;
-import se.iths.threatlens.util.HashUtil;
+
 import org.bson.Document;
 import org.bson.types.ObjectId;
+import se.iths.threatlens.model.TextDocument;
+import se.iths.threatlens.repository.DocumentRepository;
+import se.iths.threatlens.util.HashUtil;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.stream.Stream;
 
 public class FileImportService {
+
     private final DocumentRepository repository = new DocumentRepository();
+
+    // Check whether the file format is supported
     private boolean isSupportedFile(Path path) {
 
         String fileName = path.getFileName()
@@ -22,6 +27,8 @@ public class FileImportService {
         return fileName.endsWith(".txt") ||
                 fileName.endsWith(".md");
     }
+
+    // Validate and read file content
     public String readFile(Path path) throws IOException {
 
         if (!Files.exists(path)) {
@@ -41,22 +48,25 @@ public class FileImportService {
         if (content.isBlank()) {
             throw new IOException("File is empty: " + path);
         }
+
         return content;
     }
-    // Import a file into MongoDB
+
+    // Import a single file into MongoDB
     public void importFile(Path path) throws IOException {
 
         Path absolutePath = path.toAbsolutePath().normalize();
+
+        String content = readFile(absolutePath);
 
         String filePath = absolutePath.toString();
 
         String fileName = absolutePath.getFileName().toString();
 
-        String content = readFile(absolutePath);
-
         String contentHash = HashUtil.sha256(content);
 
         Document existingDocument = repository.findByFilePath(filePath);
+
         // Save the document if it does not exist
         if (existingDocument == null) {
 
@@ -69,22 +79,28 @@ public class FileImportService {
                     Instant.now()
             );
 
-            repository.save(textDocument);
+            boolean inserted = repository.save(textDocument);
 
-            System.out.println("Document imported: " + fileName);
+            if (inserted) {
+                System.out.println("Document imported: " + fileName);
+            } else {
+                System.out.println("Document already exists: " + fileName);
+            }
 
             return;
         }
+
         // Compare the existing hash with the new hash
         String existingHash = existingDocument.getString("contentHash");
 
-// Skip the document if the content is unchanged
+        // Skip unchanged documents
         if (contentHash.equals(existingHash)) {
 
             System.out.println("Document unchanged, skipping: " + fileName);
 
             return;
         }
+
         // Update the document if the content has changed
         TextDocument updatedDocument = new TextDocument(
                 existingDocument.getObjectId("_id"),
@@ -99,6 +115,7 @@ public class FileImportService {
 
         System.out.println("Document updated: " + fileName);
     }
+
     // Import all supported files from a directory
     public void importDirectory(Path directory) throws IOException {
 
@@ -135,7 +152,7 @@ public class FileImportService {
                     importFile(path);
 
                 } catch (IOException e) {
-                    System.out.println(
+                    System.err.println(
                             "Import failed: " + e.getMessage()
                     );
                 }

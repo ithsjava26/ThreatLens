@@ -1,0 +1,9 @@
+Ransomware is a type of malicious software that encrypts
+files and demands payment to restore access.
+
+Organizations can reduce the risk of ransomware attacks
+by maintaining regular backups, updating software and
+educating employees about cybersecurity threats.
+
+Offline backups can help organizations recover their
+data without paying a ransom.
