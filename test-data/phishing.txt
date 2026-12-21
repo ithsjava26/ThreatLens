@@ -1,0 +1,10 @@
+Phishing is a social engineering attack where attackers
+attempt to trick individuals into revealing sensitive
+information.
+
+Common phishing attacks involve fraudulent emails,
+malicious links and fake websites.
+
+Multi-factor authentication and security awareness
+training can help prevent phishing attacks.
+Employees should report suspicious emails to the security team.
