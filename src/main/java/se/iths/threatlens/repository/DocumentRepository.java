@@ -10,7 +10,10 @@ import com.mongodb.client.result.UpdateResult;
 import org.bson.Document;
 import se.iths.threatlens.config.MongoConnection;
 import se.iths.threatlens.model.TextDocument;
-
+import com.mongodb.client.model.Projections;
+import com.mongodb.client.model.Sorts;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Date;
 
 public class DocumentRepository {
@@ -26,6 +29,10 @@ public class DocumentRepository {
         collection.createIndex(
                 Indexes.ascending("filePath"),
                 new IndexOptions().unique(true)
+        );
+        // Enable full-text search on document content
+        collection.createIndex(
+                Indexes.text("content")
         );
     }
 
@@ -68,5 +75,17 @@ public class DocumentRepository {
                                 Date.from(textDocument.getImportedAt()))
                 )
         );
+    }
+    // Search documents using MongoDB full-text search
+    public List<Document> searchByText(String query) {
+
+        return collection.find(Filters.text(query))
+                .projection(Projections.fields(
+                        Projections.include("fileName", "content"),
+                        Projections.metaTextScore("score")
+                ))
+                .sort(Sorts.metaTextScore("score"))
+                .limit(10)
+                .into(new ArrayList<>());
     }
 }
