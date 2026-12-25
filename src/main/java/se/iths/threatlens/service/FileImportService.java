@@ -12,10 +12,15 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.stream.Stream;
+import se.iths.threatlens.model.TextChunk;
+import se.iths.threatlens.repository.ChunkRepository;
+import java.util.List;
 
 public class FileImportService {
 
     private final DocumentRepository repository = new DocumentRepository();
+    private final ChunkingService chunkingService = new ChunkingService();
+    private final ChunkRepository chunkRepository = new ChunkRepository();
 
     // Check whether the file format is supported
     private boolean isSupportedFile(Path path) {
@@ -60,14 +65,13 @@ public class FileImportService {
         String content = readFile(absolutePath);
 
         String filePath = absolutePath.toString();
-
         String fileName = absolutePath.getFileName().toString();
 
         String contentHash = HashUtil.sha256(content);
 
         Document existingDocument = repository.findByFilePath(filePath);
 
-        // Save the document if it does not exist
+        // Save new document
         if (existingDocument == null) {
 
             TextDocument textDocument = new TextDocument(
@@ -82,7 +86,15 @@ public class FileImportService {
             boolean inserted = repository.save(textDocument);
 
             if (inserted) {
+
                 System.out.println("Document imported: " + fileName);
+
+                processChunks(
+                        textDocument.getId(),
+                        content,
+                        fileName
+                );
+
             } else {
                 System.out.println("Document already exists: " + fileName);
             }
@@ -90,20 +102,32 @@ public class FileImportService {
             return;
         }
 
-        // Compare the existing hash with the new hash
+        ObjectId documentId = existingDocument.getObjectId("_id");
+
         String existingHash = existingDocument.getString("contentHash");
 
-        // Skip unchanged documents
+        // Check unchanged documents
         if (contentHash.equals(existingHash)) {
 
-            System.out.println("Document unchanged, skipping: " + fileName);
+            if (chunkRepository.findByDocumentId(documentId).isEmpty()) {
+
+                System.out.println("Missing chunks: " + fileName);
+
+                processChunks(documentId, content, fileName);
+
+            } else {
+
+                System.out.println(
+                        "Document unchanged, skipping: " + fileName
+                );
+            }
 
             return;
         }
 
-        // Update the document if the content has changed
+        // Update modified document
         TextDocument updatedDocument = new TextDocument(
-                existingDocument.getObjectId("_id"),
+                documentId,
                 fileName,
                 filePath,
                 content,
@@ -114,6 +138,9 @@ public class FileImportService {
         repository.update(updatedDocument);
 
         System.out.println("Document updated: " + fileName);
+
+        // Regenerate chunks for updated content
+        processChunks(documentId, content, fileName);
     }
 
     // Import all supported files from a directory
@@ -158,5 +185,21 @@ public class FileImportService {
                 }
             }
         }
+    }
+    // Generate and store chunks for a document
+    private void processChunks(ObjectId documentId,
+                               String content,
+                               String fileName) {
+
+        List<TextChunk> chunks = chunkingService.createChunks(
+                documentId,
+                content
+        );
+
+        chunkRepository.saveChunks(documentId, chunks);
+
+        System.out.println(
+                "Chunks saved: " + chunks.size() + " for " + fileName
+        );
     }
 }
