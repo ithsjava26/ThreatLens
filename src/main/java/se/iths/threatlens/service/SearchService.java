@@ -7,9 +7,16 @@ import java.util.List;
 
 public class SearchService {
 
-    private final DocumentRepository repository = new DocumentRepository();
+    private final DocumentRepository repository =
+            new DocumentRepository();
 
-    // Perform full-text search
+    private final CacheService cacheService =
+            new CacheService();
+
+    private static final String SEARCH_TYPE = "fulltext";
+    private static final int LIMIT = 10;
+
+    // Perform full-text search with Redis caching
     public List<Document> search(String query) {
 
         if (query == null || query.isBlank()) {
@@ -18,7 +25,26 @@ public class SearchService {
             );
         }
 
-        return repository.searchByText(query.trim());
+        // Check Redis cache
+        List<Document> cachedResults =
+                cacheService.getCachedResults(
+                        SEARCH_TYPE, query, LIMIT
+                );
+
+        if (cachedResults != null) {
+            return cachedResults;
+        }
+
+        // Search MongoDB on cache miss
+        List<Document> results =
+                repository.searchByText(query.trim());
+
+        // Store results in Redis
+        cacheService.cacheResults(
+                SEARCH_TYPE, query, LIMIT, results
+        );
+
+        return results;
     }
 
     // Generate a short preview of the document content

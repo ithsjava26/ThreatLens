@@ -17,7 +17,12 @@ public class VectorSearchService {
     private final EmbeddingService embeddingService =
             new EmbeddingService();
 
-    // Perform semantic vector search
+    private final CacheService cacheService =
+            new CacheService();
+
+    private static final String SEARCH_TYPE = "vector";
+
+    // Perform semantic vector search with Redis caching
     public List<Document> search(String query, int limit)
             throws IOException, InterruptedException {
 
@@ -33,6 +38,16 @@ public class VectorSearchService {
             );
         }
 
+        // Check Redis cache
+        List<Document> cachedResults =
+                cacheService.getCachedResults(
+                        SEARCH_TYPE, query, limit
+                );
+
+        if (cachedResults != null) {
+            return cachedResults;
+        }
+
         // Generate embedding for the search query
         List<Double> queryEmbedding =
                 embeddingService.generateQueryEmbedding(query.trim());
@@ -43,7 +58,7 @@ public class VectorSearchService {
 
         List<Document> results = new ArrayList<>();
 
-        // Compare the query with each stored chunk
+        // Compare query with each stored chunk
         for (Document chunk : chunks) {
 
             List<Double> chunkEmbedding =
@@ -71,9 +86,16 @@ public class VectorSearchService {
                 ).reversed()
         );
 
-        // Return the best matching chunks
-        return results.stream()
+        // Select the best matching chunks
+        List<Document> topResults = results.stream()
                 .limit(limit)
                 .toList();
+
+        // Store results in Redis
+        cacheService.cacheResults(
+                SEARCH_TYPE, query, limit, topResults
+        );
+
+        return topResults;
     }
 }

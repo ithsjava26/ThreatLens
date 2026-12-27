@@ -22,6 +22,11 @@ public class FileImportService {
     private final ChunkingService chunkingService = new ChunkingService();
     private final ChunkRepository chunkRepository = new ChunkRepository();
 
+    private final StatisticsService statisticsService =
+            new StatisticsService();
+    private final CacheService cacheService =
+            new CacheService();
+
     // Check whether the file format is supported
     private boolean isSupportedFile(Path path) {
 
@@ -195,11 +200,12 @@ public class FileImportService {
                 documentId,
                 content
         );
-
         chunkRepository.saveChunks(documentId, chunks);
 
-        System.out.println(
-                "Chunks saved: " + chunks.size() + " for " + fileName
-        );
+// Invalidate cached search results
+        cacheService.invalidateCache();
+
+// Update imported chunks counter in Redis
+        statisticsService.incrementImportedChunks(chunks.size());
     }
 }
