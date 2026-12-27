@@ -3,8 +3,10 @@ package se.iths.threatlens;
 import com.mongodb.MongoException;
 import org.bson.Document;
 import se.iths.threatlens.config.MongoConnection;
+import se.iths.threatlens.service.EmbeddingIndexService;
 import se.iths.threatlens.service.FileImportService;
 import se.iths.threatlens.service.SearchService;
+import se.iths.threatlens.service.VectorSearchService;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
@@ -22,21 +24,44 @@ public class Main {
 
             System.out.println("MongoDB connection successful!");
 
-            // Import documents
-            FileImportService fileImportService = new FileImportService();
+            // Initialize services
+            FileImportService fileImportService =
+                    new FileImportService();
 
+            SearchService searchService =
+                    new SearchService();
+
+            EmbeddingIndexService embeddingIndexService =
+                    new EmbeddingIndexService();
+
+            VectorSearchService vectorSearchService =
+                    new VectorSearchService();
+
+            // Import documents
             Path path = Path.of("test-data");
 
             fileImportService.importDirectory(path);
 
-            // Perform full-text search
-            SearchService searchService = new SearchService();
+            // Generate missing embeddings
+            System.out.println(
+                    "\n========== EMBEDDING INDEXING =========="
+            );
 
+            embeddingIndexService.generateMissingEmbeddings();
+
+            System.out.println(
+                    "========================================\n"
+            );
+
+            // Perform full-text search
             String query = "ransomware";
 
             List<Document> results = searchService.search(query);
 
-            System.out.println("\n========== SEARCH RESULTS ==========");
+            System.out.println(
+                    "\n========== FULL-TEXT SEARCH RESULTS =========="
+            );
+
             System.out.println("Search query: " + query);
             System.out.println("Results found: " + results.size());
 
@@ -61,7 +86,61 @@ public class Main {
                 position++;
             }
 
-            System.out.println("\n====================================");
+            System.out.println(
+                    "\n============================================="
+            );
+
+            // Perform semantic vector search
+            String vectorQuery =
+                    "How can I prevent unauthorized access to my computer network?";
+
+            List<Document> vectorResults =
+                    vectorSearchService.search(vectorQuery, 5);
+
+            System.out.println(
+                    "\n========== VECTOR SEARCH RESULTS =========="
+            );
+
+            System.out.println("Search query: " + vectorQuery);
+            System.out.println("Results returned: " + vectorResults.size());
+
+            if (vectorResults.isEmpty()) {
+                System.out.println("No results found.");
+            }
+
+            int vectorPosition = 1;
+
+            for (Document result : vectorResults) {
+
+                String fileName = result.getString("fileName");
+                String content = result.getString("content");
+                int chunkIndex = result.getInteger("chunkIndex");
+                double similarity = result.getDouble("score");
+
+                String snippet = searchService.createSnippet(content);
+
+                System.out.println(
+                        "\n" + vectorPosition + ". " + fileName
+                );
+
+                System.out.println("Chunk index: " + chunkIndex);
+
+                System.out.printf(
+                        "Similarity: %.4f%n", similarity
+                );
+
+                System.out.println("Content: " + snippet);
+
+                vectorPosition++;
+            }
+
+            System.out.println(
+                    "\n==========================================="
+            );
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.err.println("Embedding request interrupted.");
 
         } catch (MongoException e) {
             System.err.println("MongoDB error: " + e.getMessage());
@@ -70,7 +149,7 @@ public class Main {
             System.err.println("Invalid path: " + e.getMessage());
 
         } catch (IOException e) {
-            System.err.println("File import error: " + e.getMessage());
+            System.err.println("I/O error: " + e.getMessage());
 
         } catch (IllegalArgumentException e) {
             System.err.println("Invalid input: " + e.getMessage());
