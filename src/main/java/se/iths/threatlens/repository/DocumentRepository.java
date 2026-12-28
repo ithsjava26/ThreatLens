@@ -15,6 +15,7 @@ import com.mongodb.client.model.Sorts;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Date;
+import org.bson.types.ObjectId;
 
 public class DocumentRepository {
 
@@ -37,13 +38,15 @@ public class DocumentRepository {
     }
 
     // Insert a document only if it does not already exist
-    public boolean save(TextDocument textDocument) {
+    public boolean save(TextDocument textDocument,
+                        ObjectId chunkVersion) {
 
         Document document = new Document()
                 .append("_id", textDocument.getId())
                 .append("fileName", textDocument.getFileName())
                 .append("content", textDocument.getContent())
                 .append("contentHash", textDocument.getContentHash())
+                .append("chunkVersion", chunkVersion)
                 .append("importedAt", Date.from(textDocument.getImportedAt()));
 
         UpdateResult result = collection.updateOne(
@@ -87,5 +90,32 @@ public class DocumentRepository {
                 .sort(Sorts.metaTextScore("score"))
                 .limit(10)
                 .into(new ArrayList<>());
+    }
+    // Publish a new document and chunk version atomically
+    public boolean publishVersion(TextDocument textDocument,
+                                  String expectedHash,
+                                  ObjectId expectedVersion,
+                                  ObjectId newVersion) {
+
+        UpdateResult result = collection.updateOne(
+                Filters.and(
+                        Filters.eq("_id", textDocument.getId()),
+                        Filters.eq("contentHash", expectedHash),
+                        Filters.eq("chunkVersion", expectedVersion)
+                ),
+                Updates.combine(
+                        Updates.set("fileName",
+                                textDocument.getFileName()),
+                        Updates.set("content",
+                                textDocument.getContent()),
+                        Updates.set("contentHash",
+                                textDocument.getContentHash()),
+                        Updates.set("importedAt",
+                                Date.from(textDocument.getImportedAt())),
+                        Updates.set("chunkVersion", newVersion)
+                )
+        );
+
+        return result.getMatchedCount() == 1;
     }
 }
