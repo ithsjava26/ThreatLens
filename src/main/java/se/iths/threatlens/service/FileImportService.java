@@ -134,13 +134,13 @@ public class FileImportService {
                 contentHash,
                 Instant.now()
         );
+// Regenerate chunks before updating the document hash
+        processChunks(documentId, content, fileName);
 
+// Update the document after successful chunk processing
         repository.update(updatedDocument);
 
         System.out.println("Document updated: " + fileName);
-
-        // Regenerate chunks for updated content
-        processChunks(documentId, content, fileName);
     }
 
     // Import all supported files from a directory
