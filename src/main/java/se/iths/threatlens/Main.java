@@ -12,6 +12,10 @@ import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
+import se.iths.threatlens.config.RedisConnection;
+import redis.clients.jedis.exceptions.JedisException;
+import se.iths.threatlens.service.StatisticsService;
+import se.iths.threatlens.service.SearchHistoryService;
 
 public class Main {
 
@@ -23,6 +27,10 @@ public class Main {
                     .runCommand(new Document("ping", 1));
 
             System.out.println("MongoDB connection successful!");
+            // Verify Redis connection
+            String redisResponse = RedisConnection.ping();
+
+            System.out.println("Redis response: " + redisResponse);
 
             // Initialize services
             FileImportService fileImportService =
@@ -36,6 +44,10 @@ public class Main {
 
             VectorSearchService vectorSearchService =
                     new VectorSearchService();
+            StatisticsService statisticsService =
+                    new StatisticsService();
+            SearchHistoryService searchHistoryService =
+                    new SearchHistoryService();
 
             // Import documents
             Path path = Path.of("test-data");
@@ -138,12 +150,19 @@ public class Main {
                     "\n==========================================="
             );
 
+// Display Redis statistics
+            statisticsService.printStatistics();
+            // Display search history
+            searchHistoryService.printHistory();
+
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             System.err.println("Embedding request interrupted.");
-
         } catch (MongoException e) {
             System.err.println("MongoDB error: " + e.getMessage());
+
+        } catch (JedisException e) {
+            System.err.println("Redis error: " + e.getMessage());
 
         } catch (InvalidPathException e) {
             System.err.println("Invalid path: " + e.getMessage());
@@ -156,6 +175,7 @@ public class Main {
 
         } finally {
             MongoConnection.closeConnection();
+            RedisConnection.closeConnection();
         }
     }
 }

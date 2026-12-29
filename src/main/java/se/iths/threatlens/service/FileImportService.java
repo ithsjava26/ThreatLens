@@ -3,6 +3,7 @@ package se.iths.threatlens.service;
 import com.mongodb.MongoException;
 import org.bson.Document;
 import org.bson.types.ObjectId;
+import redis.clients.jedis.exceptions.JedisException;
 import se.iths.threatlens.model.TextChunk;
 import se.iths.threatlens.model.TextDocument;
 import se.iths.threatlens.repository.ChunkRepository;
@@ -24,6 +25,12 @@ public class FileImportService {
 
     private final ChunkingService chunkingService =
             new ChunkingService();
+
+    private final StatisticsService statisticsService =
+            new StatisticsService();
+
+    private final CacheService cacheService =
+            new CacheService();
 
     private ChunkRepository chunkRepository;
 
@@ -58,7 +65,9 @@ public class FileImportService {
         }
 
         if (!Files.isRegularFile(path)) {
-            throw new IOException("Invalid file: " + path);
+            throw new IOException(
+                    "Invalid file: " + path
+            );
         }
 
         if (!isSupportedFile(path)) {
@@ -70,7 +79,9 @@ public class FileImportService {
         String content = Files.readString(path);
 
         if (content.isBlank()) {
-            throw new IOException("File is empty: " + path);
+            throw new IOException(
+                    "File is empty: " + path
+            );
         }
 
         return content;
@@ -183,6 +194,8 @@ public class FileImportService {
                     newVersion
             );
         }
+
+        // Prevent overwriting a concurrent document update
         if (!published) {
 
             cleanupUnpublishedVersion(documentId, newVersion);
@@ -192,21 +205,38 @@ public class FileImportService {
                             + fileName
             );
         }
-        // Remove the previous version after successful publication
-        if (existingDocument != null) {
 
-            try {
+        // Update Redis after successful publication
+        try {
 
-                getChunkRepository().deleteChunkVersion(
+            // Invalidate cached search results
+            cacheService.invalidateCache();
+
+            // Update imported chunks counter
+            statisticsService.incrementImportedChunks(
+                    chunks.size()
+            );
+
+        } catch (JedisException e) {
+
+            System.err.println(
+                    "MongoDB published " + fileName
+                            + " but Redis updates failed."
+                            + " Cached results or statistics may be stale: "
+                            + e.getMessage()
+            );
+
+            throw e;
+
+        } finally {
+
+            // Remove the previous version after publication
+            if (existingDocument != null) {
+
+                cleanupPreviousVersion(
                         documentId,
-                        currentVersion
-                );
-
-            } catch (MongoException e) {
-
-                System.err.println(
-                        "Previous chunk cleanup failed for "
-                                + fileName + ": " + e.getMessage()
+                        currentVersion,
+                        fileName
                 );
             }
         }
@@ -297,6 +327,28 @@ public class FileImportService {
         }
     }
 
+    // Remove the previous active chunk version
+    private void cleanupPreviousVersion(
+            ObjectId documentId,
+            ObjectId currentVersion,
+            String fileName) {
+
+        try {
+
+            getChunkRepository().deleteChunkVersion(
+                    documentId,
+                    currentVersion
+            );
+
+        } catch (MongoException e) {
+
+            System.err.println(
+                    "Previous chunk cleanup failed for "
+                            + fileName + ": " + e.getMessage()
+            );
+        }
+    }
+
     // Verify chunk count, order and content
     private boolean areChunksComplete(
             ObjectId documentId,
@@ -335,6 +387,7 @@ public class FileImportService {
 
         return true;
     }
+
     // Remove an unpublished chunk version after a failed import
     private void cleanupUnpublishedVersion(
             ObjectId documentId,
