@@ -1,8 +1,11 @@
 package se.iths.threatlens.service;
 
+import com.mongodb.MongoException;
 import org.bson.Document;
 import org.bson.types.ObjectId;
+import se.iths.threatlens.model.TextChunk;
 import se.iths.threatlens.model.TextDocument;
+import se.iths.threatlens.repository.ChunkRepository;
 import se.iths.threatlens.repository.DocumentRepository;
 import se.iths.threatlens.util.HashUtil;
 
@@ -10,17 +13,29 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.stream.Stream;
-import se.iths.threatlens.model.TextChunk;
-import se.iths.threatlens.repository.ChunkRepository;
-import java.util.List;
 
 public class FileImportService {
 
-    private final DocumentRepository repository = new DocumentRepository();
-    private final ChunkingService chunkingService = new ChunkingService();
-    private final ChunkRepository chunkRepository = new ChunkRepository();
+    private final DocumentRepository repository =
+            new DocumentRepository();
+
+    private final ChunkingService chunkingService =
+            new ChunkingService();
+
+    private ChunkRepository chunkRepository;
+
+    // Initialize chunk storage only when needed
+    private ChunkRepository getChunkRepository() {
+
+        if (chunkRepository == null) {
+            chunkRepository = new ChunkRepository();
+        }
+
+        return chunkRepository;
+    }
 
     // Check whether the file format is supported
     private boolean isSupportedFile(Path path) {
@@ -37,7 +52,9 @@ public class FileImportService {
     public String readFile(Path path) throws IOException {
 
         if (!Files.exists(path)) {
-            throw new IOException("File does not exist: " + path);
+            throw new IOException(
+                    "File does not exist: " + path
+            );
         }
 
         if (!Files.isRegularFile(path)) {
@@ -45,7 +62,9 @@ public class FileImportService {
         }
 
         if (!isSupportedFile(path)) {
-            throw new IOException("Unsupported file format: " + path);
+            throw new IOException(
+                    "Unsupported file format: " + path
+            );
         }
 
         String content = Files.readString(path);
@@ -69,64 +88,74 @@ public class FileImportService {
 
         String contentHash = HashUtil.sha256(content);
 
-        Document existingDocument = repository.findByFilePath(filePath);
+        Document existingDocument =
+                repository.findByFilePath(filePath);
 
-        // Save new document
-        if (existingDocument == null) {
+        ObjectId documentId = existingDocument == null
+                ? new ObjectId()
+                : existingDocument.getObjectId("_id");
 
-            TextDocument textDocument = new TextDocument(
-                    new ObjectId(),
-                    fileName,
-                    filePath,
-                    content,
-                    contentHash,
-                    Instant.now()
-            );
+        ObjectId currentVersion = existingDocument == null
+                ? null
+                : existingDocument.getObjectId("chunkVersion");
 
-            boolean inserted = repository.save(textDocument);
+        String existingHash = existingDocument == null
+                ? null
+                : existingDocument.getString("contentHash");
 
-            if (inserted) {
+        // Generate the expected chunks in memory
+        List<TextChunk> chunks = chunkingService.createChunks(
+                documentId,
+                content
+        );
 
-                System.out.println("Document imported: " + fileName);
+        // Skip unchanged documents with complete chunks
+        if (existingDocument != null &&
+                contentHash.equals(existingHash)) {
 
-                processChunks(
-                        textDocument.getId(),
-                        content,
-                        fileName
-                );
-
-            } else {
-                System.out.println("Document already exists: " + fileName);
-            }
-
-            return;
-        }
-
-        ObjectId documentId = existingDocument.getObjectId("_id");
-
-        String existingHash = existingDocument.getString("contentHash");
-
-        // Check unchanged documents
-        if (contentHash.equals(existingHash)) {
-
-            if (chunkRepository.findByDocumentId(documentId).isEmpty()) {
-
-                System.out.println("Missing chunks: " + fileName);
-
-                processChunks(documentId, content, fileName);
-
-            } else {
+            if (areChunksComplete(
+                    documentId, currentVersion, chunks)) {
 
                 System.out.println(
                         "Document unchanged, skipping: " + fileName
                 );
+
+                return;
             }
 
-            return;
+            System.out.println(
+                    "Missing or inconsistent chunks: " + fileName
+            );
         }
 
-        // Update modified document
-        TextDocument updatedDocument = new TextDocument(
+        // Create a new independent chunk version
+        ObjectId newVersion = new ObjectId();
+
+        // Store and verify chunks before publishing the document
+        try {
+
+            getChunkRepository().saveChunkVersion(
+                    documentId,
+                    newVersion,
+                    chunks
+            );
+
+            if (!areChunksComplete(
+                    documentId, newVersion, chunks)) {
+
+                throw new IOException(
+                        "Chunk verification failed: " + fileName
+                );
+            }
+
+        } catch (MongoException | IOException e) {
+
+            cleanupUnpublishedVersion(documentId, newVersion);
+
+            throw e;
+        }
+
+        TextDocument textDocument = new TextDocument(
                 documentId,
                 fileName,
                 filePath,
@@ -135,71 +164,194 @@ public class FileImportService {
                 Instant.now()
         );
 
-        repository.update(updatedDocument);
+        boolean published;
 
-        System.out.println("Document updated: " + fileName);
+        // Publish the new document or update its active version
+        if (existingDocument == null) {
 
-        // Regenerate chunks for updated content
-        processChunks(documentId, content, fileName);
+            published = repository.save(
+                    textDocument,
+                    newVersion
+            );
+
+        } else {
+
+            published = repository.publishVersion(
+                    textDocument,
+                    existingHash,
+                    currentVersion,
+                    newVersion
+            );
+        }
+        if (!published) {
+
+            cleanupUnpublishedVersion(documentId, newVersion);
+
+            throw new IOException(
+                    "Document changed during import. Retry: "
+                            + fileName
+            );
+        }
+        // Remove the previous version after successful publication
+        if (existingDocument != null) {
+
+            try {
+
+                getChunkRepository().deleteChunkVersion(
+                        documentId,
+                        currentVersion
+                );
+
+            } catch (MongoException e) {
+
+                System.err.println(
+                        "Previous chunk cleanup failed for "
+                                + fileName + ": " + e.getMessage()
+                );
+            }
+        }
+
+        if (existingDocument == null) {
+
+            System.out.println(
+                    "Document imported: " + fileName
+            );
+
+        } else if (contentHash.equals(existingHash)) {
+
+            System.out.println(
+                    "Document chunks repaired: " + fileName
+            );
+
+        } else {
+
+            System.out.println(
+                    "Document updated: " + fileName
+            );
+        }
+
+        System.out.println(
+                "Chunks saved: " + chunks.size()
+                        + " for " + fileName
+        );
     }
 
     // Import all supported files from a directory
-    public void importDirectory(Path directory) throws IOException {
+    public void importDirectory(Path directory)
+            throws IOException {
 
         if (!Files.exists(directory)) {
-            throw new IOException("Directory does not exist: " + directory);
+
+            throw new IOException(
+                    "Directory does not exist: " + directory
+            );
         }
 
         if (!Files.isDirectory(directory)) {
-            throw new IOException("Invalid directory: " + directory);
+
+            throw new IOException(
+                    "Invalid directory: " + directory
+            );
         }
 
         try (Stream<Path> paths = Files.list(directory)) {
 
-            var files = paths
+            List<Path> files = paths
                     .filter(Files::isRegularFile)
                     .toList();
 
             if (files.isEmpty()) {
-                System.out.println("No files found in: " + directory);
+
+                System.out.println(
+                        "No files found in: " + directory
+                );
+
                 return;
             }
 
             for (Path path : files) {
 
                 if (!isSupportedFile(path)) {
+
                     System.out.println(
                             "Unsupported file format, skipping: "
                                     + path.getFileName()
                     );
+
                     continue;
                 }
 
                 try {
+
                     importFile(path);
 
-                } catch (IOException e) {
+                } catch (IOException | MongoException e) {
+
                     System.err.println(
-                            "Import failed: " + e.getMessage()
+                            "Import failed for "
+                                    + path.getFileName()
+                                    + ": " + e.getMessage()
                     );
                 }
             }
         }
     }
-    // Generate and store chunks for a document
-    private void processChunks(ObjectId documentId,
-                               String content,
-                               String fileName) {
 
-        List<TextChunk> chunks = chunkingService.createChunks(
-                documentId,
-                content
-        );
+    // Verify chunk count, order and content
+    private boolean areChunksComplete(
+            ObjectId documentId,
+            ObjectId chunkVersion,
+            List<TextChunk> expectedChunks) {
 
-        chunkRepository.saveChunks(documentId, chunks);
+        List<Document> storedChunks =
+                getChunkRepository().findByVersion(
+                        documentId,
+                        chunkVersion
+                );
 
-        System.out.println(
-                "Chunks saved: " + chunks.size() + " for " + fileName
-        );
+        if (expectedChunks.isEmpty() ||
+                storedChunks.size() != expectedChunks.size()) {
+
+            return false;
+        }
+
+        for (int i = 0; i < expectedChunks.size(); i++) {
+
+            TextChunk expected = expectedChunks.get(i);
+            Document stored = storedChunks.get(i);
+
+            if (!Integer.valueOf(expected.getChunkIndex())
+                    .equals(stored.get("chunkIndex"))) {
+
+                return false;
+            }
+
+            if (!expected.getContent()
+                    .equals(stored.getString("content"))) {
+
+                return false;
+            }
+        }
+
+        return true;
+    }
+    // Remove an unpublished chunk version after a failed import
+    private void cleanupUnpublishedVersion(
+            ObjectId documentId,
+            ObjectId chunkVersion) {
+
+        try {
+
+            getChunkRepository().deleteChunkVersion(
+                    documentId,
+                    chunkVersion
+            );
+
+        } catch (MongoException e) {
+
+            System.err.println(
+                    "Chunk cleanup failed: " + e.getMessage()
+            );
+        }
     }
 }
