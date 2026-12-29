@@ -4,119 +4,239 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
-import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.Updates;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import se.iths.threatlens.config.MongoConnection;
 import se.iths.threatlens.model.TextChunk;
-import java.util.List;
-import com.mongodb.client.model.Updates;
+
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 
 public class ChunkRepository {
 
     private final MongoCollection<Document> collection;
+
+    private static final String EMBEDDING_MODEL =
+            "nomic-embed-text";
+
+    private static final int EMBEDDING_DIMENSIONS = 768;
 
     public ChunkRepository() {
 
         this.collection = MongoConnection.getDatabase()
                 .getCollection("chunks");
 
-        // Prevent duplicate chunks for the same document
+        // Prevent duplicate chunks within the same document version
         collection.createIndex(
                 Indexes.compoundIndex(
                         Indexes.ascending("documentId"),
+                        Indexes.ascending("chunkVersion"),
                         Indexes.ascending("chunkIndex")
                 ),
                 new IndexOptions().unique(true)
         );
     }
 
-    // Save or update chunks belonging to a document
-    public void saveChunks(ObjectId documentId,
-                           List<TextChunk> chunks) {
+    // Save chunks belonging to a new document version
+    public void saveChunkVersion(ObjectId documentId,
+                                 ObjectId chunkVersion,
+                                 List<TextChunk> chunks) {
 
-        for (TextChunk chunk : chunks) {
+        Objects.requireNonNull(
+                documentId, "Document ID is required."
+        );
 
-            Document chunkData = new Document()
-                    .append("documentId", chunk.getDocumentId())
-                    .append("chunkIndex", chunk.getChunkIndex())
-                    .append("content", chunk.getContent());
+        Objects.requireNonNull(
+                chunkVersion, "Chunk version is required."
+        );
 
-            collection.updateOne(
-                    Filters.and(
-                            Filters.eq("documentId", documentId),
-                            Filters.eq("chunkIndex", chunk.getChunkIndex())
-                    ),
-                    new Document("$set", chunkData)
-                            .append("$unset", new Document()
-                                    .append("embedding", "")
-                                    .append("embeddingModel", "")),
-                    new UpdateOptions().upsert(true)
+        Objects.requireNonNull(
+                chunks, "Chunk list is required."
+        );
+
+        if (chunks.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Chunk list cannot be empty."
             );
         }
 
-        // Remove outdated chunks if the document becomes shorter
+        List<Document> documents = new ArrayList<>();
+
+        for (int i = 0; i < chunks.size(); i++) {
+
+            TextChunk chunk = chunks.get(i);
+
+            // Validate document ownership and chunk order
+            if (!documentId.equals(chunk.getDocumentId())
+                    || chunk.getChunkIndex() != i) {
+
+                throw new IllegalArgumentException(
+                        "Invalid document ID or chunk index."
+                );
+            }
+
+            Document chunkData = new Document()
+                    .append("documentId", documentId)
+                    .append("chunkVersion", chunkVersion)
+                    .append("chunkIndex", chunk.getChunkIndex())
+                    .append("content", chunk.getContent());
+
+            documents.add(chunkData);
+        }
+
+        collection.insertMany(documents);
+    }
+
+    // Retrieve chunks belonging to a specific version
+    public List<Document> findByVersion(ObjectId documentId,
+                                        ObjectId chunkVersion) {
+
+        return collection.find(
+                        Filters.and(
+                                Filters.eq("documentId", documentId),
+                                Filters.eq("chunkVersion", chunkVersion)
+                        )
+                )
+                .sort(Sorts.ascending("chunkIndex"))
+                .into(new ArrayList<>());
+    }
+
+    // Delete a specific previous chunk version
+    public void deleteChunkVersion(ObjectId documentId,
+                                   ObjectId chunkVersion) {
+
+        Objects.requireNonNull(
+                documentId, "Document ID is required."
+        );
+
         collection.deleteMany(
                 Filters.and(
                         Filters.eq("documentId", documentId),
-                        Filters.gte("chunkIndex", chunks.size())
+                        Filters.eq("chunkVersion", chunkVersion)
                 )
         );
     }
 
-    // Retrieve all chunks belonging to a document
-    public List<Document> findByDocumentId(ObjectId documentId) {
+    // Match chunks with a correctly sized embedding
+    // generated by the current model
+    private Document embeddingFilter() {
 
-        return collection.find(
-                        Filters.eq("documentId", documentId)
-                ).sort(Indexes.ascending("chunkIndex"))
-                .into(new java.util.ArrayList<>());
+        return new Document()
+                .append("embedding",
+                        new Document("$size", EMBEDDING_DIMENSIONS))
+                .append("embeddingModel", EMBEDDING_MODEL);
     }
-    // Retrieve chunks without embeddings
+
+    // Join chunks with their source documents
+    // and only include the currently active version
+    private List<Document> activeChunkPipeline() {
+
+        List<Document> pipeline = new ArrayList<>();
+
+        pipeline.add(new Document("$lookup", new Document()
+                .append("from", "documents")
+                .append("localField", "documentId")
+                .append("foreignField", "_id")
+                .append("as", "source")));
+
+        pipeline.add(new Document("$unwind", "$source"));
+
+        // Support both versioned and legacy documents
+        Document chunkVersion = new Document(
+                "$ifNull",
+                Arrays.asList("$chunkVersion", null)
+        );
+
+        Document activeVersion = new Document(
+                "$ifNull",
+                Arrays.asList("$source.chunkVersion", null)
+        );
+
+        pipeline.add(new Document("$match",
+                new Document("$expr",
+                        new Document("$eq",
+                                List.of(chunkVersion, activeVersion)
+                        )
+                )
+        ));
+
+        return pipeline;
+    }
+
+    // Retrieve active chunks with missing or outdated embeddings
     public List<Document> findChunksWithoutEmbedding() {
 
-        return collection.find(
-                Filters.exists("embedding", false)
-        ).into(new ArrayList<>());
+        List<Document> pipeline = new ArrayList<>();
+
+        pipeline.add(new Document("$match",
+                new Document("$nor",
+                        List.of(embeddingFilter())
+                )
+        ));
+
+        pipeline.addAll(activeChunkPipeline());
+
+        pipeline.add(new Document("$project", new Document()
+                .append("_id", 1)
+                .append("documentId", 1)
+                .append("chunkVersion", 1)
+                .append("chunkIndex", 1)
+                .append("content", 1)));
+
+        return collection.aggregate(pipeline)
+                .into(new ArrayList<>());
     }
 
     // Save an embedding for an existing chunk
     public void saveEmbedding(ObjectId chunkId,
                               List<Double> embedding) {
 
+        Objects.requireNonNull(
+                chunkId, "Chunk ID is required."
+        );
+
+        if (embedding == null ||
+                embedding.size() != EMBEDDING_DIMENSIONS) {
+
+            throw new IllegalArgumentException(
+                    "Invalid embedding dimensions."
+            );
+        }
+
         collection.updateOne(
                 Filters.eq("_id", chunkId),
                 Updates.combine(
                         Updates.set("embedding", embedding),
-                        Updates.set("embeddingModel", "nomic-embed-text")
+                        Updates.set("embeddingModel", EMBEDDING_MODEL)
                 )
         );
     }
-    // Retrieve chunks with embeddings and their source documents
+
+    // Retrieve active chunks with embeddings
+    // and their source document information
     public List<Document> findChunksWithEmbeddings() {
 
-        return collection.aggregate(List.of(
+        List<Document> pipeline = new ArrayList<>();
 
-                new Document("$match", new Document()
-                        .append("embedding", new Document("$size", 768))
-                        .append("embeddingModel", "nomic-embed-text")),
+        pipeline.add(new Document(
+                "$match", embeddingFilter()
+        ));
 
-                new Document("$lookup", new Document()
-                        .append("from", "documents")
-                        .append("localField", "documentId")
-                        .append("foreignField", "_id")
-                        .append("as", "source")),
+        pipeline.addAll(activeChunkPipeline());
 
-                new Document("$unwind", "$source"),
+        pipeline.add(new Document("$project", new Document()
+                .append("documentId", 1)
+                .append("chunkVersion", 1)
+                .append("chunkIndex", 1)
+                .append("content", 1)
+                .append("embedding", 1)
+                .append("fileName", "$source.fileName")));
 
-                new Document("$project", new Document()
-                        .append("documentId", 1)
-                        .append("chunkIndex", 1)
-                        .append("content", 1)
-                        .append("embedding", 1)
-                        .append("fileName", "$source.fileName"))
-
-        )).into(new ArrayList<>());
+        return collection.aggregate(pipeline)
+                .into(new ArrayList<>());
     }
 }
